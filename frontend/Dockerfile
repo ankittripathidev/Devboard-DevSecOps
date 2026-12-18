@@ -1,23 +1,38 @@
 # ============================================================
-# Stage 1: Build React/Vite Application
+# Stage 1: Build React Application
 # ============================================================
+
 FROM node:24-alpine AS builder
 
 WORKDIR /app
 
 # Install dependencies
 COPY package*.json ./
+
 RUN npm ci
 
-# Build production files
+# Copy source code
 COPY . .
+
+# Build production files
 RUN npm run build
 
 
-# Stage 2 — small image that only serves the build (no nginx)
-FROM node:22-alpine
-RUN npm install -g vite@5 && npm cache clean --force
-COPY --from=build /app/dist ./dist
-COPY vite.preview.config.js ./vite.config.js
-EXPOSE 4173
-CMD ["vite", "preview", "--host", "0.0.0.0", "--port", "4173"]
+# ============================================================
+# Stage 2: Production Nginx Server
+# ============================================================
+
+FROM nginx:1.28-alpine
+
+# Remove default Nginx configuration
+RUN rm /etc/nginx/conf.d/default.conf
+
+# Copy React build
+COPY --from=builder /app/dist /usr/share/nginx/html
+
+# Copy custom Nginx configuration
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+
+EXPOSE 80
+
+CMD ["nginx", "-g", "daemon off;"]
