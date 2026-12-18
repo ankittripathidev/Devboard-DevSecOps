@@ -1,48 +1,45 @@
-
 # ============================================================
 # Stage 1: Build Go Application
 # ============================================================
 
 FROM dhi.io/golang:1-alpine AS builder
 
+# Set working directory
 WORKDIR /app
 
 # Copy dependency files
 COPY go.mod go.sum ./
 
-# Download dependencies
+# Download Go dependencies
 RUN go mod download
 
-# Copy source code
+# Copy application source code
 COPY . .
 
-# Build static Go binary
-RUN CGO_ENABLED=0 GOOS=linux go build \
-    -trimpath \
-    -ldflags="-s -w" \
-    -o devboard-backend .
+# Build a statically linked Go binary
+RUN CGO_ENABLED=0 go build -o devboard-backend .
 
 
 # ============================================================
-# Stage 2: Production Runtime
+# Stage 2: Production Image
 # ============================================================
 
-FROM alpine:3.22
+FROM dhi.io/golang:1-alpine
 
+# Set working directory
 WORKDIR /app
 
-# Install CA certificates for HTTPS connections
-RUN apk add --no-cache ca-certificates \
-    && addgroup -S appgroup \
-    && adduser -S -D -H -G appgroup appuser
+# Copy compiled binary from builder stage
+COPY --from=builder /app/devboard-backend ./devboard-backend
 
-# Copy compiled binary
-COPY --from=builder --chown=appuser:appgroup \
-    /app/devboard-backend ./devboard-backend
+# Ensure binary has execution permissions
+RUN chmod +x ./devboard-backend
 
-# Run as non-root
-USER appuser
+# Run application as non-root user
+USER nonroot
 
+# Expose application port
 EXPOSE 8080
 
+# Start application using exec form
 ENTRYPOINT ["./devboard-backend"]
