@@ -27,8 +27,8 @@ jobs:
     uses: ./.github/workflows/dependencies-scan.yml
 
   # Dockerfile Security Tested
-  # dockerfile-tested-and-image-scan:
-    # uses: ./.github/workflows/docker-scan.yml
-    # secrets: inherit
+  dockerfile-tested-and-image-scan:
+    uses: ./.github/workflows/docker-scan.yml
+    secrets: inherit
 
   

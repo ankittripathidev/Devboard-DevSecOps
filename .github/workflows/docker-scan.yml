@@ -2,7 +2,7 @@
 # Goal (4) ━━━ To ensure the Dockerfiles are security tested
 # =============================================================================
 
-name: Dockerfile-Scan
+name: Docker-Scan
 
 on:
   workflow_call:
