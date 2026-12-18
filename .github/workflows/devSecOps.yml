@@ -1,0 +1,30 @@
+# ==================================================
+# Goal ━━━ To Run End to End DevSecOps CI Pipeline
+# ==================================================
+
+name: DevSecOps-Pipeline
+
+on:
+  push:
+    branches:
+      - feature/security
+
+jobs:
+  # Code Stage (with shift left)
+  code-quality:
+    uses: ./.github/workflows/code-quality.yml
+
+  # Secrets Scanning
+  secret-scanning:
+    uses: ./.github/workflows/secret-scanning.yml
+
+  # Dependencies Checks
+  dependency-checks:
+    uses: ./.github/workflows/dependencies-scan.yml
+
+  # Dockerfile Security Tested
+  dockerfile-tested-and-image-scan:
+    uses: ./.github/workflows/docker-scan.yml
+    secrets: inherit
+
+  

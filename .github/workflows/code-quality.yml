@@ -1,0 +1,107 @@
+# ==============================================================================
+# Goal (1) ━━━ Code Quality & SAST (Static Application Security Testing)
+# ==============================================================================
+
+name: Code-Quality-and-SAST
+
+on:
+  workflow_call:
+
+jobs:
+  # ============================================================================
+  # CODE QUALITY
+  # ============================================================================
+
+  code-quality:
+    name: Code Quality
+    runs-on: ubuntu-latest
+
+    steps:
+      # CHECKOUT CODE
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      # ------------------------------------------------------------------------
+      # FRONTEND
+      # ------------------------------------------------------------------------
+
+      # SETUP NODE.JS
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ./frontend/package-lock.json
+
+      # INSTALL DEPENDENCIES
+      - name: Install npm Packages
+        run: npm ci
+        working-directory: ./frontend
+
+      # ESLINT
+      - name: Run Linter
+        run: npm run lint
+        working-directory: ./frontend
+
+      # ------------------------------------------------------------------------
+      # BACKEND
+      # ------------------------------------------------------------------------
+
+      # SETUP GO
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: ./backend/go.mod
+          cache-dependency-path: ./backend/go.sum
+
+      # CHECK GO FORMATTING
+      - name: Check Go Formatting
+        run: |
+          if [ -n "$(gofmt -l .)" ]; then
+            echo "Go formatting issues found!"
+            gofmt -l .
+            exit 1
+          fi
+        working-directory: ./backend
+
+      # GOLANGCI-LINT
+      - name: Go-lang Linter
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.13
+          working-directory: ./backend
+
+      # GO VET
+      - name: Run Go Vet
+        run: go vet ./...
+        working-directory: ./backend
+
+  # ============================================================================
+  # SAST - STATIC APPLICATION SECURITY TESTING
+  # ============================================================================
+  sast:
+    name: SAST - CodeQL
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      security-events: write
+
+    steps:
+      # CHECKOUT CODE
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      # INITIALIZE CODEQL
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: javascript-typescript, go
+
+      # BUILD CODE
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@v4
+
+      # PERFORM SECURITY ANALYSIS
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v4
