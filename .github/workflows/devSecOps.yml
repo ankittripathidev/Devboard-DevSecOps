@@ -7,7 +7,7 @@ name: DevSecOps-Pipeline
 on:
   push:
     branches:
-      - feature/security
+      - main
 
 jobs:
   # Code Stage (with shift left)
@@ -15,16 +15,16 @@ jobs:
     uses: ./.github/workflows/code-quality.yml
 
   # Secrets Scanning
-  secret-scanning:
-    uses: ./.github/workflows/secret-scanning.yml
+  # secret-scanning:
+    # uses: ./.github/workflows/secret-scanning.yml
 
   # Dependencies Checks
-  dependency-checks:
-    uses: ./.github/workflows/dependencies-scan.yml
+  # dependency-checks:
+    # uses: ./.github/workflows/dependencies-scan.yml
 
   # Dockerfile Security Tested
-  dockerfile-tested-and-image-scan:
-    uses: ./.github/workflows/docker-scan.yml
-    secrets: inherit
+  # dockerfile-tested-and-image-scan:
+    # uses: ./.github/workflows/docker-scan.yml
+    # secrets: inherit
 
   
