@@ -1,3 +1,4 @@
+
 # ============================================================
 # Stage 1: Build React Application
 # ============================================================
@@ -6,15 +7,16 @@ FROM node:24-alpine AS builder
 
 WORKDIR /app
 
-# Install dependencies
+# Copy package files
 COPY package*.json ./
 
+# Install dependencies
 RUN npm ci
 
 # Copy source code
 COPY . .
 
-# Build production files
+# Build React application
 RUN npm run build
 
 
@@ -22,8 +24,9 @@ RUN npm run build
 # Stage 2: Production Nginx Server
 # ============================================================
 
-FROM nginx:1.28-alpine
+FROM nginx:stable-alpine3.24
 
+# Update Alpine packages
 RUN apk update && apk upgrade --no-cache
 
 # Remove default Nginx configuration
