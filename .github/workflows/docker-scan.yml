@@ -38,12 +38,12 @@ jobs:
 
       # Docker Build & Push
       - name: Docker Build ${{ matrix.folders}}
-        # run: docker build -t ${{ vars.DOCKERHUB_USERNAME }}/devboard-${{matrix.folders}}:latest .
-        run: |
-          docker build \
-            --pull \
-            --no-cache \
-            -t ${{ vars.DOCKERHUB_USERNAME }}/devboard-${{ matrix.folders }}:latest .
+        run: docker build -t ${{ vars.DOCKERHUB_USERNAME }}/devboard-${{matrix.folders}}:latest .
+        # run: |
+          # docker build \
+            # --pull \
+            # --no-cache \
+            # -t ${{ vars.DOCKERHUB_USERNAME }}/devboard-${{ matrix.folders }}:latest .
         working-directory: ${{ matrix.folders }}
 
       # TRIVY VULUNERABILITY SCANNER
