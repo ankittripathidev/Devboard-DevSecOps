@@ -24,6 +24,8 @@ RUN npm run build
 
 FROM nginx:1.28-alpine
 
+RUN apk upgrade --no-cache
+
 # Remove default Nginx configuration
 RUN rm /etc/nginx/conf.d/default.conf
 
