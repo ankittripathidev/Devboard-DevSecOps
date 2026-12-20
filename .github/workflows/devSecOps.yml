@@ -14,30 +14,40 @@ permissions:
   security-events: write
 
 jobs:
-  # Code Stage (with shift left)
+  # (1) Code Stage (with shift left)
   code-quality:
     uses: ./.github/workflows/code-quality.yml
 
-  # Secrets Scanning
+  # (2) Secrets Scanning
   secret-scanning:
     uses: ./.github/workflows/secret-scanning.yml
 
-  # Dependencies Checks
-  dependency-checks:
+  # (3) Dependencies Checks
+  dependency-check:
     uses: ./.github/workflows/dependencies-scan.yml
 
-  # Docker Checks
-  docker-checks:
+  # (4) Docker Checks
+  docker-scan:
     uses: ./.github/workflows/docker-scan.yml
     secrets: inherit
 
-  # SonarQube Scan
+  # (5) SonarQube Scan
   sonarqube-scan:
-    uses: ./.github/workflows/sonar-scan.yml
+    uses: ./.github/workflows/sonarqube-scan.yml
     secrets: inherit
 
-  # Tests Code
-  test-code:
+  # (6) Code Tests
+  code-tests:
     uses: ./.github/workflows/code-tests.yml
 
-  
+  # (7) Push to DockerHub
+  docker-push:
+    needs:
+      - code-quality
+      - code-tests
+      - secret-scanning
+      - dependency-check
+      - docker-scan
+      - sonarqube-scan
+    uses: ./.github/workflows/docker-push.yml
+    secrets: inherit
