@@ -1,6 +1,6 @@
-# ==================================================
-# Goal ━━━ To Run End to End DevSecOps CI Pipeline
-# ==================================================
+# ===============================================
+# Goal ━━━ Run End to End DevSecOps CI Pipeline
+# ===============================================
 
 name: DevSecOps-Pipeline
 
@@ -14,35 +14,44 @@ permissions:
   security-events: write
 
 jobs:
-  # (1) Code Stage (with shift left)
+  # =======================================
+  # CI (Continious Integration)
+  # =================================-=====
+  # (1) Code Stage
   code-quality:
+    name: Code Quality
     uses: ./.github/workflows/code-quality.yml
 
   # (2) Secrets Scanning
   secret-scanning:
+    name: Secret Scanning
     uses: ./.github/workflows/secret-scanning.yml
 
   # (3) Dependencies Checks
   dependency-check:
+    name: Dependency Security Scan
     uses: ./.github/workflows/dependencies-scan.yml
 
   # (4) Docker Checks
   docker-scan:
+    name: Docker Security Scan
     uses: ./.github/workflows/docker-scan.yml
     secrets: inherit
 
   # (5) SonarQube Scan
   sonarqube-scan:
+    name: SonarQube Analysis
     uses: ./.github/workflows/sonarqube-scan.yml
     secrets: inherit
 
   # (6) Code Tests
   code-tests:
+    name: Frontend & Backend Tests
     uses: ./.github/workflows/code-tests.yml
 
   # (7) Push to DockerHub
   docker-push:
-    uses: ./.github/workflows/docker-push.yml
+    name: Build & Push Docker Images
     needs:
       - code-quality
       - code-tests
@@ -50,5 +59,18 @@ jobs:
       - dependency-check
       - docker-scan
       - sonarqube-scan
+    uses: ./.github/workflows/docker-push.yml
     secrets: inherit
 
+
+  # ==============================================
+  # CD (Continious Deployment)
+  # ==============================================
+
+  # (8) Deploy to EC2 using a self-hosted runner
+  deploy:
+    name: Deploy to EC2
+    needs:
+      - docker-push
+    uses: ./.github/workflows/deploy.yml
+    secrets: inherit
