@@ -42,6 +42,7 @@ jobs:
 
   # (7) Push to DockerHub
   docker-push:
+    uses: ./.github/workflows/docker-push.yml
     needs:
       - code-quality
       - code-tests
@@ -49,5 +50,4 @@ jobs:
       - dependency-check
       - docker-scan
       - sonarqube-scan
-    uses: ./.github/workflows/docker-push.yml
     secrets: inherit
