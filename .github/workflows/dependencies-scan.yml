@@ -1,8 +1,8 @@
-# =================================================================
-# Goal (3) ━━━ Scan Go & Node.js dependencies for vulnerabilities
-# =================================================================
+# ============================================================================
+# Goal (3) ━━━  Dependency Security Scan for Go & Nodejs for Vulnerabilities
+# ============================================================================
 
-name: Dependency Security Scan
+name: Dependency-Security-Scan
 
 on:
   workflow_call:
@@ -22,7 +22,7 @@ jobs:
         run: mkdir -p reports
 
       # ==========================================
-      # NODE.JS DEPENDENCY SCAN
+      # FRONTEND NODEJS DEPENDENCY SCAN
       # ==========================================
 
       # SETUP NODE.JS
@@ -45,7 +45,7 @@ jobs:
         continue-on-error: true  # Error hone ke baad vi agle step continue kre
 
       # ==========================================
-      # GO DEPENDENCY SCAN
+      # BACKEND GO DEPENDENCY SCAN
       # ==========================================
 
       # SETUP GO
@@ -65,9 +65,9 @@ jobs:
         run: govulncheck ./... | tee ../reports/backend-govulncheck.txt
         continue-on-error: true
 
-      # ==========================================
-      # UPLOAD SECURITY REPORTS
-      # ==========================================
+      # ============================================
+      # UPLOAD SECURITY REPORTS EVEN IF SCAN FAILS
+      # ============================================
       - name: Upload Dependency Scan Reports
         if: always()
         uses: actions/upload-artifact@v7

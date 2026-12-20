@@ -2,13 +2,13 @@
 # Goal (5) ━━━ To check application code for security vulnerabilities & code quality issues
 # ===========================================================================================
 
-name: SonarQube Scan
+name: SonarQube-Analysis
 
 on:
   workflow_call:
 
 jobs:
-  sonarqube-scanner:
+  sonarqube-scan:
     name: SonarQube Scanner
     runs-on: ubuntu-latest
 
@@ -19,7 +19,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      # SONARQUBE SCAN
+      # SONARQUBE ANALYSIS
       - name: SonarQube Scan
         uses: SonarSource/sonarqube-scan-action@v8.3.0
         env:

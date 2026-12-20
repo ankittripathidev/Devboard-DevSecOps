@@ -1,8 +1,8 @@
-# ==============================================
-# Goal (7) ━━━ Push Docker Images to DockerHub
-# ==============================================
+# =============================================
+# Goal (6) ━━━ Push Docker Images to DockerHub
+# =============================================
 
-name: Docker Push
+name: Docker-Push
 
 on:
   workflow_call:
