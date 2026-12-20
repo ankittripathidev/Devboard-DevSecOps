@@ -18,7 +18,6 @@ jobs:
   # =======================================
   # CI (Continuous Integration)
   # =======================================
-
   # (1) CODE QUALITY & TESTING
   code-quality-tests:
     name: Code Quality & Testing
@@ -67,12 +66,21 @@ jobs:
 
 
   # ==============================================
-  #  CD (Continuous Deployment)
+  #  (7) CD (Continuous Deployment) DEPLOY TO EC2
   # ==============================================
-  # (7) DEPLOY TO EC2
   deploy:
     name: Deploy DevBoard to EC2
     needs:
       - docker-push
     uses: ./.github/workflows/deploy.yml
     secrets: inherit
+
+
+  # ==============================================
+  # (8) - DAST (OWASP ZAP)
+  # ==============================================
+  dast-scan:
+    name: DAST - OWASP ZAP
+    needs:
+      - deploy
+    uses: ./.github/workflows/dast.yml
