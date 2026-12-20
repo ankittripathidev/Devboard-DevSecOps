@@ -34,5 +34,6 @@ jobs:
   # SonarQube Scan
   sonarqube-scan:
     uses: ./.github/workflows/sonar-scan.yml
+    secrets: inherit
 
   
