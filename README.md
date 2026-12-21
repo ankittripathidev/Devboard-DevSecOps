@@ -2,6 +2,11 @@
 
 DevBoard is a three-tier application built with React, Go, and PostgreSQL. It uses GitHub Actions to automate code quality checks, testing, security scanning, Docker image publishing, deployment, and runtime security testing.
 
+## DevSecOps CI/CD Architecture
+
+![DevBoard DevSecOps CI/CD Architecture](frontend/public/diagram.png)
+
+
 ### Technology Stack
 
 | Component | Technology |
