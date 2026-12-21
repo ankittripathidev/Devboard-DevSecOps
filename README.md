@@ -397,6 +397,7 @@ SonarQube performs code quality analysis and SAST.
 ```bash
 docker run -d \
   --name SonarQube-Server \
+  --restart always \
   -p 9000:9000 \
   sonarqube:community
 ```
