@@ -1,572 +1,895 @@
-# DevBoard
+# DevBoard – DevSecOps CI/CD Pipeline
 
-A small task tracker (projects, tasks, a kanban board, and an AI assistant) built
-to teach the full path from `docker compose up` to production on AWS: GitOps,
-Terraform, secrets, observability and a DevSecOps pipeline.
+DevBoard is a three-tier application built with React, Go, and PostgreSQL. It uses GitHub Actions to automate code quality checks, testing, security scanning, Docker image publishing, deployment, and runtime security testing.
 
-It is deliberately small. The point is to _see how the pieces connect_, not to
-build a big product. There is no login and no cache.
+### Technology Stack
 
-| Piece         | Tech                                                                |
-| ------------- | ------------------------------------------------------------------- |
-| Frontend      | React 18, Vite, Tailwind, React Query                               |
-| Backend       | Go (Gin), Postgres via `database/sql` + `lib/pq`                    |
-| AI service    | Python 3.13, Flask + gunicorn, streams answers over SSE             |
-| Model         | Ollama running `llama3.2:1b` (self-hosted, no API key)              |
-| Database      | Postgres 16                                                         |
-| Cluster       | EKS 1.34 built with Terraform, Envoy Gateway (Gateway API)          |
-| Delivery      | GitHub Actions, Docker Hub, Argo CD (GitOps), Helm or raw manifests |
-| Secrets       | AWS Secrets Manager + External Secrets Operator, Pod Identity       |
-| Observability | OpenTelemetry Collector, Tempo, Loki, Prometheus, Grafana           |
-
-## Architecture
-
-![DevBoard architecture: build and ship, platform, runtime on EKS, observe](docs/architecture.png)
-
-Read the four lanes left to right:
-
-1. **Build and ship:** a push to GitHub triggers GitHub Actions (lint, tests,
-   Gitleaks, Trivy, SonarQube). Images go to Docker Hub, and a bot commit writes
-   the new `sha-` tag back to Git. CI never touches the cluster.
-2. **Platform:** Terraform creates the VPC and the EKS cluster (state in S3).
-   Argo CD watches Git and deploys into EKS.
-3. **Runtime on EKS:** the browser reaches the Envoy Gateway through an AWS load
-   balancer (a Classic ELB). `/` goes to the React frontend, which calls the Go
-   backend and Postgres. `/api/ai/*` goes to the Python AI service, which reads
-   tasks from the backend and prompts Ollama. External Secrets feeds the passwords
-   from AWS Secrets Manager, so none live in Git.
-4. **Observe:** the backend and AI service send OTLP to the OpenTelemetry
-   Collector, and the Gateway forwards the browser's and Envoy's traces to it. The
-   Collector feeds Tempo, Loki and Prometheus, all viewed in Grafana.
-
-Locally, Docker Compose runs the same runtime lane, with an nginx container in
-place of the Envoy Gateway.
-
-## Choose your path
-
-| I want to...                                  | Go to                                                            |
-| --------------------------------------------- | ---------------------------------------------------------------- |
-| Run it on my laptop in one command            | [Quick start](#quick-start-local)                                |
-| Understand it by building it by hand          | [Part 1](#part-1--the-manual-way-do-it-by-hand-to-understand-it) |
-| Deploy to EKS with one command                | [Automated EKS](#automated-eks-make-cluster-up)                  |
-| Deploy to EKS with explanations (15 chapters) | [`gitops/README.md`](gitops/README.md)                           |
-| Deploy to EKS, commands only                  | [`Deploy.md`](Deploy.md)                                         |
-| Work on the code or the pipeline              | [For DevOps engineers](#for-devops-engineers)                    |
-
-> **Cost warning for EKS:** budget about **$330 a month (about $11 a day)**. Do
-> [`gitops/15-cleanup.md`](gitops/15-cleanup.md) when you are done. Steps 2 and 3
-> there are the ones that stop the billing.
+| Component | Technology |
+|---|---|
+| Frontend | React, Vite |
+| Backend | Go |
+| Database | PostgreSQL 16 |
+| Web Server | Nginx |
+| Containerization | Docker |
+| Orchestration | Docker Compose |
+| CI/CD | GitHub Actions |
+| Container Registry | Docker Hub |
+| Code Security | CodeQL |
+| Secret Scanning | Gitleaks |
+| Dependency Scanning | npm audit, govulncheck |
+| Dockerfile Linting | Hadolint |
+| Image Scanning | Trivy |
+| Code Quality & SAST | SonarQube |
+| DAST | OWASP ZAP |
+| Deployment | AWS EC2 |
+| Runner | Self-hosted GitHub Actions Runner |
 
 ---
 
-## Quick start (local)
+## 1. Application Architecture
 
-You need **Docker** (with Compose) and `make`. No Node, Go, Python or Postgres,
-and no logins or tokens.
+DevBoard follows a three-tier architecture.
 
-```bash
-make up        # the app: frontend, backend, Postgres      -> http://localhost:8080
-make up-ai     # the same, plus Ollama and the AI service  (first run downloads ~1.3 GB)
-make smoke     # quick end-to-end check
-make down      # stop everything
-```
+### Frontend – React + Nginx
+- React application built using Vite.
+- Nginx serves the production frontend on port 80.
+- Proxies `/api/` requests to the Go backend at `http://backend:8080`.
 
-`make up` creates `.env` for you, checks that Docker is running and the ports are
-free, builds everything, and returns once every service is healthy.
+### Backend – Go
+- Handles business logic and API requests.
+- Connects to PostgreSQL using `POSTGRES_URL`.
+- Runs internally on port 8080.
 
-| Service           | URL                          | Notes                                                   |
-| ----------------- | ---------------------------- | ------------------------------------------------------- |
-| App (via gateway) | http://localhost:8080        | the one door; also serves `/api/ai/*` with `make up-ai` |
-| Backend           | http://localhost:8081/health | direct access for debugging                             |
-| Postgres          | localhost:5432               | `devboard` / `devboard`                                 |
+### Database – PostgreSQL
+- Uses PostgreSQL 16 Alpine.
+- Stores application data.
+- Uses a Docker volume for persistent storage.
+- Accessible internally through the private Docker network.
 
-Locally, a small nginx container (`gateway`) plays the part of the Envoy Gateway
-on EKS and uses the same routes. Without `make up-ai` the app works normally and
-the AI buttons return an error.
+**Request Flow:**
 
----
-
-## Automated EKS (`make cluster-up`)
-
-From an empty AWS account to a running DevBoard, with no manual steps:
-
-```bash
-aws configure                 # once; or aws sso login
-make cluster-up               # about 25-35 minutes the first time
-make cluster-https            # optional: DNS + a Let's Encrypt certificate
-make cluster-down             # tear it all down in the right order
-```
-
-`make cluster-up` is idempotent, so you can re-run it after a failure. It does,
-in order:
-
-1. creates the Terraform state bucket and writes `terraform/backend.hcl`
-2. builds the VPC and EKS cluster with Terraform (and installs Argo CD)
-3. generates a random database password into AWS Secrets Manager (never printed)
-4. points Argo CD at _your_ fork and branch, and commits the change
-5. pushes the branch, because Argo CD reads GitHub and not your laptop
-6. installs Envoy Gateway, the platform and the app (`scripts/deploy.sh`), and
-   waits until the `ClusterSecretStore` is Valid
-7. waits for the AI model to download and checks `/api/ai/health`
-
-Settings are environment variables: `REGION` (default `us-west-2`), `CLUSTER`
-(default `devboard`), `BRANCH` (default: your current branch) and `HTTPS=1` to
-run the HTTPS step as part of `cluster-up`. Add `DRY_RUN=1` to any command to
-print what it would do without changing anything.
-
-Other commands:
-
-| Command              | What it does                                                                                                                                                                                                                                                                          |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `make cluster-https` | creates the DNS record if the domain's zone is in your Route 53 (otherwise prints the CNAME and waits for it), then issues a staging certificate, switches to production, and checks HTTP redirects to HTTPS                                                                          |
-| `make ci-secrets`    | sets `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`, `SONAR_TOKEN` and `SONAR_HOST_URL` in GitHub from environment variables (needs `gh auth login`)                                                                                                                                         |
-| `make cluster-down`  | asks you to type the cluster name, then removes Argo CD finalizers, deletes the namespaces so the load balancers and EBS volumes are released, waits until none remain, runs `terraform destroy`, removes the state bucket (`KEEP_STATE=1` keeps it) and lists anything still billing |
-
-What no script can do for you: AWS credentials, a Docker Hub token, a SonarQube
-token, and a Route 53 zone for your domain (or one manual CNAME at your DNS
-provider). The scripts only act on the cluster named `CLUSTER` in `REGION`, and
-refuse to run if `kubectl` points anywhere else.
-
-> **It costs about $11 a day while it runs.** Run `make cluster-down` when you
-> are done, then check the AWS console.
-
-## What you need (for Parts 1-3)
-
-- **Docker** (with Docker Compose, which comes with Docker Desktop).
-- That's it for the hands-on parts below. You do **not** need Node, Go, or Postgres installed — they all run
-  inside containers.
+Browser → Nginx → React Frontend → Nginx API Proxy → Go Backend → PostgreSQL
 
 ---
 
-## Part 1 — The manual way (do it by hand to understand it)
+## 2. Docker Configuration
 
-Run all commands from this folder. We'll start the three pieces one by one, the
-hard way, so you can see exactly what Docker Compose does for you later.
+### 2.1 Backend Dockerfile
 
-### Step 1: Create a network
+Uses a multi-stage build:
 
-Containers can only find each other by name if they're on the **same network**.
-So first we make one:
+**Build stage**
+- Uses Go Alpine.
+- Downloads dependencies.
+- Compiles the Go application into a binary.
+
+**Production stage**
+- Copies the compiled binary.
+- Runs as a non-root user.
+- Exposes port 8080.
+- Starts the Go application.
+
+### 2.2 Frontend Dockerfile
+
+Uses a multi-stage build:
+
+**Build stage**
+- Uses Node.js 24 Alpine.
+- Installs dependencies using `npm ci`.
+- Builds the React application using `npm run build`.
+
+**Production stage**
+- Uses Nginx Alpine.
+- Updates Alpine packages.
+- Copies the React build and custom Nginx configuration.
+- Serves the frontend on port 80.
+
+### 2.3 Nginx Configuration
+
+Nginx:
+- Serves static React files from `/usr/share/nginx/html`.
+- Proxies `/api/` requests to `http://backend:8080`.
+
+The backend is resolved through its Docker Compose service name.
+
+### 2.4 Manual Docker Build and Run
+
+Run all commands from the project root directory.
+
+#### Step 1 – Create a Docker Network
+
+Create a network so containers can communicate using their container names.
 
 ```bash
 docker network create devboard-net
 ```
 
-### Step 2: Build the images
+#### Step 2 – Build Docker Images
 
-The frontend and backend are _our_ code, so we build an image for each. The
-database is not our code — it's the official Postgres image — so there's
-nothing to build for it.
+Build the frontend and backend images separately.
 
 ```bash
 docker build -t devboard-frontend ./frontend
 docker build -t devboard-backend ./backend
+
+docker images
 ```
 
-The first build downloads base images and compiles the code, so it can take a
-few minutes. Later builds are much faster.
+#### Step 3 – Run PostgreSQL
 
-### Step 3: Run the database
-
-We name it `postgres`. The backend will look for it by that exact name. The
-`-v ./init/postgres:...` line loads the example data the first time it starts.
+Start the PostgreSQL database container.
 
 ```bash
-docker run -d --name postgres --network devboard-net \
-  -e POSTGRES_USER=devboard \
-  -e POSTGRES_PASSWORD=devboard \
-  -e POSTGRES_DB=devboard \
-  -v "$PWD/init/postgres":/docker-entrypoint-initdb.d:ro \
+docker run -d \
+  --name postgres \
+  --network devboard-net \
+  --env-file .env \
+  -v pgdata:/var/lib/postgresql/data \
   -p 5432:5432 \
   postgres:16-alpine
 ```
 
-### Step 4: Run the backend
+#### Step 4 – Run the Backend
 
-We name it `backend` (the frontend looks for this name). We also tell it how to
-reach the database with `POSTGRES_URL` — notice it uses the name `postgres`.
+Start the Go backend and connect it to PostgreSQL using the container name `postgres`.
 
 ```bash
-docker run -d --name backend --network devboard-net \
+docker run -d \
+  --name backend \
+  --network devboard-net \
+  --env-file .env \
   -e PORT=8080 \
-  -e POSTGRES_URL="postgres://devboard:devboard@postgres:5432/devboard?sslmode=disable" \
   -p 8081:8080 \
   devboard-backend
 ```
 
-### Step 5: Run the frontend
+#### Step 5 – Run the Frontend
 
-It serves the app on port 4173 inside the container; we map it to 8080 on your
-machine.
+Nginx serves the application on port 80 and proxies API requests to the backend.
 
 ```bash
-docker run -d --name frontend --network devboard-net \
-  -p 8080:4173 \
+docker run -d \
+  --name frontend \
+  --network devboard-net \
+  -p 80:80 \
   devboard-frontend
 ```
 
-### Step 6: Open it and check
+#### Step 6 – Open and Test the Application
 
-Open **http://localhost:8080** in your browser — you should see the DevBoard
-dashboard with some example tasks. (If the page shows an error for a second on
-first load, the backend is still starting up — just refresh.)
+Open the application:
 
-Then check the wiring from the terminal:
-
-```bash
-curl http://localhost:8081/health                      # backend says OK
-curl "http://localhost:8080/api/tasks?project_id=1"    # app → backend → database
+```text
+http://localhost
 ```
 
-### Step 7: Stop and clean up
+Check backend health:
+
+```bash
+curl http://localhost:8081/health
+```
+
+Check the application API:
+
+```bash
+curl "http://localhost/api/tasks?project_id=1"
+```
+
+#### Step 7 – Stop and Clean Up
+
+Remove the running containers and network.
 
 ```bash
 docker rm -f frontend backend postgres
 docker network rm devboard-net
 ```
 
-### The one thing to remember: names
+The named volume `pgdata` remains available, preserving database data.
 
-The backend finds the database using the name `postgres` (see `POSTGRES_URL`).
-The frontend finds the backend using the name `backend` (see
-`frontend/vite.config.js`). So those container **names must match**, and they
-only work because everything is on the same `devboard-net` network.
+### 2.5 Docker Compose
 
-That's a lot of typing, and you have to start them in the right order. This is
-exactly the problem Docker Compose solves.
+Docker Compose automates the same process: creating networks, building images, starting containers, configuring environment variables, and managing dependencies.
 
----
+**Services:**
 
-## Part 2 — The easy way: Docker Compose
+| Service | Responsibility |
+|---|---|
+| frontend | React + Nginx |
+| backend | Go application |
+| postgres | PostgreSQL database |
 
-Compose does everything from Part 1 — the network, the names, the order, the
-environment values — from one file (`docker-compose.yml`).
+**Networks:**
+- `frontend-network`: Frontend and backend.
+- `database-network`: Backend and PostgreSQL.
 
-First, create your settings file (one time only). Compose reads it to fill in
-passwords and ports, so the stack won't start without it:
+**Storage:**
+- `pgdata`: Persistent PostgreSQL data.
+
+**Dependencies:**
+- Backend waits for PostgreSQL health check.
+- Frontend depends on backend for startup ordering.
+
+**Important Commands:**
+
+Create the environment file if it doesn't already exist:
 
 ```bash
 cp .env.example .env
 ```
 
-Then start everything with one command:
+Update the database password in `.env` before starting.
 
 ```bash
-docker compose up --build
-```
+# Start services
+docker compose up -d --build
 
-The first build can take a few minutes. When it's done, open
-**http://localhost:8080** in your browser.
+# Pull latest images
+docker compose pull
 
-Stop it:
+# Check containers
+docker compose ps
 
-```bash
+# View logs
+docker compose logs -f
+
+# Stop services
 docker compose down
+
+# Remove services and volumes
+docker compose down -v
 ```
 
-| Piece    | Open in browser / curl       | Notes                                    |
-| -------- | ---------------------------- | ---------------------------------------- |
-| Frontend | http://localhost:8080        | the app; forwards `/api` to the backend  |
-| Backend  | http://localhost:8081/health | the Go API (the app uses it via `/api`)  |
-| Postgres | localhost:5432               | user / password: `devboard` / `devboard` |
+`docker compose down -v` deletes the database volume and its stored data.
 
 ---
 
-## Part 3 — The shortcut: `make`
+## 3. GitHub Actions – DevSecOps Pipeline
 
-You don't even have to remember the Compose commands. Run `make` to see what's
-available:
+The pipeline uses reusable workflows.
+
+**Main workflow:**
+
+`.github/workflows/devSecOps.yml`
+
+**Pipeline Execution Flow:**
+
+1. Code Quality, Testing & CodeQL
+2. Secrets Scanning – Gitleaks
+3. Dependency Security Scanning
+4. Dockerfile Linting & Image Scanning
+5. SonarQube Analysis
+6. Docker Image Build & Push
+7. Deployment to AWS EC2
+8. OWASP ZAP DAST Scanning
+
+### Goal 1 – Code Quality, Testing & CodeQL
+
+**Frontend:**
+- Setup Node.js 24.
+- Install dependencies using `npm ci`.
+- Run ESLint and frontend tests.
+
+**Backend:**
+- Setup Go.
+- Check formatting using `gofmt`.
+- Run golangci-lint and `go vet`.
+- Execute tests using `go test -v -race ./...`.
+
+**CodeQL:**
+- Analyzes JavaScript/TypeScript and Go.
+- Performs static security analysis.
+- Uploads findings to GitHub Code Scanning.
+
+### Goal 2 – Secrets Scanning
+
+**Tool: Gitleaks**
+
+- Checkout complete Git history using `fetch-depth: 0`.
+- Scan repository commits for exposed secrets.
+- Detect accidentally committed credentials, tokens, and API keys.
+
+### Goal 3 – Dependency Security Scanning
+
+**Frontend – npm audit**
+- Install Node.js dependencies.
+- Run `npm audit`.
+- Generate a vulnerability report.
+
+**Backend – govulncheck**
+- Setup Go.
+- Install govulncheck.
+- Scan Go dependencies and application packages.
+
+Reports are uploaded as GitHub Actions artifacts.
+
+### Goal 4 – Dockerfile Linting & Image Scanning
+
+**Tools: Hadolint and Trivy**
+
+Uses a matrix strategy for frontend and backend.
+
+**Hadolint:**
+- Checks Dockerfile syntax and best practices.
+
+**Docker Build:**
+- Builds frontend and backend images.
+
+**Trivy:**
+- Scans OS packages and application libraries.
+- Checks HIGH and CRITICAL vulnerabilities.
+- Ignores vulnerabilities without available fixes.
+- Applies the configured failure threshold.
+
+### Goal 5 – SonarQube Analysis
+
+**Tool: SonarQube**
+
+- Connects to the SonarQube server.
+- Authenticates using `SONAR_TOKEN`.
+- Runs analysis using the configured project properties.
+- Reports code quality issues, vulnerabilities, security hotspots, and maintainability findings.
+
+### Goal 6 – Docker Image Build & Push
+
+**Registry: Docker Hub**
+
+Steps:
+1. Checkout repository.
+2. Authenticate with Docker Hub.
+3. Build frontend and backend images.
+4. Push images to Docker Hub.
+
+**Image names:**
+
+```text
+ankittripathidocker/devboard-frontend:latest
+ankittripathidocker/devboard-backend:latest
+```
+
+### Goal 7 – Continuous Deployment to AWS EC2
+
+**Runner: Self-hosted GitHub Actions Runner**
+
+Steps:
+1. Checkout repository.
+2. Use the existing `.env` configuration on EC2.
+3. Authenticate with Docker Hub.
+4. Pull application images.
+5. Deploy using Docker Compose.
+6. Verify running containers.
 
 ```bash
-make           # list all commands
-make setup     # create your .env file (first time only)
-make up        # build and start everything
-make up-ai     # same, plus the AI assistant
-make down      # stop everything
-make logs      # watch the logs
-make reset     # wipe the database and start fresh
-make smoke     # quick check that everything works
+docker compose pull
+docker compose up -d
+docker compose ps
 ```
 
-`make up` creates `.env` for you automatically, so it's the simplest way to start.
+Do not overwrite an existing production `.env` with `.env.example` during deployment.
 
-### Optional: the AI assistant
+### Goal 8 – DAST with OWASP ZAP
 
-`make up-ai` (or `docker compose --profile ai up --build`) also starts Ollama and
-the Python `ai-service`. The first run downloads the model (about 1.3 GB), so
-give it a few minutes. A small nginx container (`gateway`) plays the part of the
-Envoy Gateway on EKS: it sends `/api/ai/*` to `ai-service` and everything else to
-the frontend. Without the AI profile the app works normally and the AI buttons
-return an error.
+**Tool: OWASP ZAP**
 
-> `make` is optional. It's already available on Linux and macOS (on macOS you may
-> need Xcode Command Line Tools: `xcode-select --install`). On Windows, either use
-> WSL or just run the `docker compose` commands from Part 2 directly.
+Runs after deployment against the live application.
+
+Steps:
+1. Wait for the application to become available.
+2. Run the ZAP Baseline Scan.
+3. Scan for common web security issues.
+4. Generate and publish the DAST report.
+
+**Current configuration:** `fail_action: false`, so ZAP findings are reported without automatically failing the workflow.
 
 ---
 
-## Settings live in `.env`
+## 4. SonarQube Server Setup on AWS EC2
 
-All the changeable values (passwords, ports) live in one file. The first time,
-copy the example:
+SonarQube performs code quality analysis and SAST.
+
+### Prerequisites
+- Ubuntu EC2 instance.
+- Docker installed.
+- At least 4 GB RAM as a starting point.
+- Port 9000 available.
+
+### Step 1 – Start SonarQube
 
 ```bash
-cp .env.example .env     # or: make setup
+docker run -d \
+  --name SonarQube-Server \
+  -p 9000:9000 \
+  sonarqube:community
 ```
 
-`.env.example` is the template kept in git. Your real `.env` is ignored by git,
-so in a real project your secrets never get committed.
+For long-term use, configure persistent Docker volumes.
+
+### Step 2 – Access SonarQube
+
+```text
+http://<EC2_PUBLIC_IP>:9000
+```
+
+Allow port 9000 in the EC2 Security Group.
+
+Default credentials:
+
+```text
+Username: admin
+Password: admin
+```
+
+Change the default password after login.
+
+### Step 3 – Generate Token
+
+Navigate to:
+
+`Profile → My Account → Security → Generate Tokens`
+
+Generate and securely store the token.
+
+### Step 4 – Configure GitHub
+
+Navigate to:
+
+`Repository → Settings → Secrets and variables → Actions`
+
+Add:
+
+**Secret:**
+
+```text
+SONAR_TOKEN
+```
+
+**Variable:**
+
+```text
+SONAR_HOST_URL
+```
+
+Example:
+
+```text
+http://<EC2_PUBLIC_IP>:9000
+```
+
+### Step 5 – Configure SonarQube Project
+
+Create `sonar-project.properties` in the repository root:
+
+```properties
+sonar.projectKey=devboard
+sonar.projectName=DevBoard-DevSecOps
+sonar.projectVersion=1.0
+
+sonar.sources=.
+
+sonar.exclusions=**/node_modules/**,**/dist/**,**/build/**,**/.github/**
+```
+
+### Step 6 – GitHub Actions Integration
+
+Create the reusable workflow:
+
+`.github/workflows/sonar-scan.yml`
+
+Configure the scanner with:
+
+```yaml
+env:
+  SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+  SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+```
+
+**Notes:**
+- SonarQube must be running before analysis.
+- Restrict port 9000 to trusted IP addresses.
+- Use an Elastic IP or stable DNS to avoid URL changes.
+- Keep the token in GitHub Secrets.
 
 ---
 
-## The API (for reference)
+## 5. Docker Hub Configuration
 
-The browser calls these as `/api/...`; the backend serves them at the root.
+Docker Hub stores the frontend and backend images.
 
-| Method | Path                      | What it does                       |
-| ------ | ------------------------- | ---------------------------------- |
-| GET    | `/projects`               | list projects                      |
-| POST   | `/projects`               | create a project                   |
-| GET    | `/tasks?project_id=N`     | list tasks in a project            |
-| POST   | `/tasks`                  | create a task                      |
-| PATCH  | `/tasks/:id`              | update a task (e.g. change status) |
-| GET    | `/search?q=&project_id=N` | search tasks by title              |
-| GET    | `/health`                 | health check                       |
+### Step 1 – Generate Access Token
+
+Create a Personal Access Token from Docker Hub.
+
+### Step 2 – Configure GitHub
+
+Add the following:
+
+**Secret:**
+
+```text
+DOCKERHUB_TOKEN
+```
+
+**Variable:**
+
+```text
+DOCKERHUB_USERNAME
+```
+
+Example:
+
+```text
+ankittripathidocker
+```
+
+### Step 3 – Image Repositories
+
+```text
+devboard-frontend
+devboard-backend
+```
+
+GitHub Actions uses these credentials to build and push images.
 
 ---
 
-## For DevOps engineers
+## 6. Self-Hosted GitHub Actions Runner on AWS EC2
 
-### Repository layout
+The self-hosted runner executes deployment jobs directly on EC2 and provides access to its Docker Engine.
 
-```
-docker-compose.yml     local stack: postgres, backend, frontend, gateway (+ ollama, ai-service with --profile ai)
-Makefile               make up / up-ai / down / reset / smoke / logs
-.env.example           local settings; copied to .env (gitignored)
-local/                 nginx gateway config and setup.sh (.env refresh + preflight checks)
-frontend/              React app (Vite). `vite preview` serves it and proxies /api
-backend/               Go API: main.go, tracing.go (OpenTelemetry)
-ai-service/            Python AI microservice (Flask, gunicorn, hashed requirements.lock)
-init/postgres/         schema and seed data, loaded on first boot
-k8s/                   raw Kubernetes manifests
-helm/devboard/         the same app as a Helm chart
-terraform/             VPC, EKS, IAM, Pod Identity, Secrets Manager, Argo CD install
-terraform/bootstrap/   the S3 state bucket (local state, run once)
-gitops/                Argo CD apps, Gateway, cert-manager, External Secrets, observability, Ollama
-ansible/               optional: prepares an EC2 admin box with the CLI tools
-scripts/cluster-up.sh  state bucket, cluster, secret, Argo CD rewire, platform, app, AI (make cluster-up)
-scripts/cluster-https.sh  DNS and a Let's Encrypt certificate (make cluster-https)
-scripts/cluster-down.sh   ordered teardown that frees load balancers and volumes (make cluster-down)
-scripts/ci-secrets.sh  sets the GitHub Actions secrets from env vars (make ci-secrets)
-scripts/deploy.sh      installs Envoy Gateway, the platform and the app after Terraform
-.github/workflows/     DevSecOps pipeline (reusable workflows) and Terraform checks
+### Step 1 – Create Runner in GitHub
+
+Navigate to:
+
+`Repository → Settings → Actions → Runners → New self-hosted runner`
+
+Select:
+
+```text
+Operating System: Linux
+Architecture: x64
 ```
 
-### Ports and routes
+### Step 2 – Configure Runner on EC2
 
-| Service         | Container port | Local host port | Notes                                       |
-| --------------- | -------------- | --------------- | ------------------------------------------- |
-| gateway (nginx) | 80             | 8080            | local only; Envoy Gateway on EKS            |
-| frontend        | 4173           | none            | reached through the gateway                 |
-| backend         | 8080           | 8081            | `PORT` env var                              |
-| ai-service      | 3005           | none            | `/summarise`, `/ask`, `/health`, `/metrics` |
-| postgres        | 5432           | 5432            |                                             |
-| ollama          | 11434          | none            | OpenAI-compatible API under `/v1`           |
+Connect to EC2 using SSH and execute the commands provided by GitHub:
 
-Routing, identical locally and on EKS (`k8s/httproute.yml`):
+1. Create a runner directory.
+2. Download and extract the runner.
+3. Configure it using the registration command.
+4. Set the runner name.
+5. Install and start the service.
 
-- `/api/ai/summarise`, `/api/ai/ask`, `/api/ai/health` go to ai-service. They are
-  exact matches on purpose, so `/metrics` is never reachable from outside.
-- Everything else goes to the frontend, which forwards `/api/*` to the backend
-  with the `/api` prefix removed.
+### Step 3 – Install Docker and Docker Compose
 
-### Configuration
-
-| Variable                                             | Used by                 | Default                                                                  |
-| ---------------------------------------------------- | ----------------------- | ------------------------------------------------------------------------ |
-| `POSTGRES_URL`                                       | backend                 | built by Compose from the `POSTGRES_*` values                            |
-| `PORT`                                               | backend                 | `8080`                                                                   |
-| `TASK_SERVICE_URL`                                   | ai-service              | `http://backend:8080`                                                    |
-| `MODEL_API_BASE`                                     | ai-service              | `http://ollama.ollama.svc.cluster.local:11434/v1` (Compose overrides it) |
-| `MODEL_NAME`                                         | ai-service, ollama-pull | `llama3.2:1b`                                                            |
-| `MODEL_API_KEY`                                      | ai-service              | empty; set it to use a hosted OpenAI-compatible provider                 |
-| `OTEL_EXPORTER_OTLP_*`, `OTEL_SERVICE_NAME`          | backend, ai-service     | set in the cluster; telemetry is switched off locally                    |
-| `VITE_OTEL_ENABLED`                                  | frontend (build time)   | `false`                                                                  |
-| `GO_IMAGE`, `NODE_BUILD_IMAGE`, `NODE_RUNTIME_IMAGE` | Compose builds          | public images in `.env.example`                                          |
-
-### Docker Hardened Images
-
-The Dockerfiles default to Docker Hardened Images (`dhi.io`), which need
-`docker login dhi.io`. CI uses them. For local builds `.env.example` points the
-build args at public `golang` and `node` images so nothing needs a login. Delete
-those three lines from `.env` to use the hardened images locally.
-
-### Secrets
-
-No credentials live in Git and no access keys exist anywhere.
-
-```
-AWS Secrets Manager (devboard/postgres)
-   -> External Secrets Operator (EKS Pod Identity)
-   -> Kubernetes Secret devboard-secrets
-   -> backend and postgres
-```
-
-Locally the values come from `.env` (`devboard` / `devboard`, for development
-only).
-
-### CI/CD
-
-Push to `mega-project` runs `.github/workflows/devsecops.yml`:
-
-1. **Gates, in parallel:** code quality (eslint, `go fmt`/`vet`, ruff), Gitleaks,
-   dependency checks (govulncheck, npm audit), Dockerfile lint (hadolint) and
-   Trivy image scan, SonarQube, and tests (Vitest, `go test`, pytest).
-2. **Build and push:** backend, frontend and ai-service images go to Docker Hub
-   tagged `sha-<7 chars>`.
-3. **GitOps bump:** the new tags are written into `k8s/` and
-   `helm/devboard/values.yaml` and committed back. Argo CD syncs from Git.
-
-Other workflows: `terraform-ci.yml` (fmt, validate, tflint), `dast.yml` (OWASP
-ZAP) and `matrix.yml` (manual Go version matrix). Dependabot covers GitHub
-Actions, Terraform, Go, npm, pip and Docker.
-
-### GitOps rules to know
-
-- Every Argo CD app runs with `selfHeal: true`. `kubectl edit` changes are
-  reverted within about three minutes, so commit and push instead.
-- Argo CD reads GitHub, not your laptop. Push before you expect a deploy.
-- The repo and branch (`mega-project`) are hard-coded in 14 files under
-  `gitops/argocd/`. If you fork, follow `Deploy.md` section 0.3.
-- Platform pieces are an app-of-apps (`gitops/argocd/platform/`): External
-  Secrets, cert-manager, the observability stack and Ollama.
-
-### Observability
-
-The browser, backend and ai-service send OTLP to an OpenTelemetry Collector
-(agent plus gateway), which feeds Tempo (traces), Loki (logs) and Prometheus
-(metrics). Grafana sits on top (`admin` / `devboard`):
+On Ubuntu EC2:
 
 ```bash
-kubectl -n observability port-forward svc/observability-grafana 3000:80
+sudo apt update
+sudo apt install -y docker.io docker-compose-v2
+
+sudo systemctl enable docker
+sudo systemctl start docker
+
+docker --version
+docker compose version
 ```
 
-A trace starts in the browser and continues through the Gateway, the Go backend
-and Postgres. Chapters 11-13 walk through it.
+### Step 4 – Configure Docker Permissions
 
-### Infrastructure and cost
+Add the Ubuntu user to the Docker group:
 
-Terraform builds the VPC, EKS 1.34 with three `t3.large` nodes, IAM, Pod Identity
-and Secrets Manager, with remote state in S3, and installs Argo CD. See
-[`gitops/README.md`](gitops/README.md) for the full cost table. The biggest lever
-is `node_desired_size = 2` in `terraform/terraform.tfvars`, which saves about
-$61 a month if you run only one DevBoard stack.
+```bash
+sudo usermod -aG docker ubuntu
+```
 
-### Teardown
+Restart the runner service after applying the group membership.
 
-Order matters: stop Argo CD, delete the namespaces, confirm no load balancers or
-volumes remain, then `terraform destroy`, then the state bucket. Argo CD
-finalizers, orphaned ELBs and security groups, and PVC volumes are what stall or
-survive a destroy. Follow [`gitops/15-cleanup.md`](gitops/15-cleanup.md).
+Verify:
+
+```bash
+groups ubuntu
+docker ps
+docker compose version
+```
+
+### Step 5 – Install Runner Service
+
+From the runner directory:
+
+```bash
+sudo ./svc.sh install
+sudo ./svc.sh start
+sudo ./svc.sh status
+```
+
+### Step 6 – Verify Runner
+
+Navigate to:
+
+`Settings → Actions → Runners`
+
+Expected runner:
+
+```text
+DevBoard-DevSecOps-Runner
+```
+
+Status: `Idle / Online`
 
 ### Troubleshooting
 
-`Deploy.md` section 16 covers `ImagePullBackOff`, Argo CD `ComparisonError`, a
-Gateway with no address, stuck certificates, and a PVC stuck `Pending`. For local
-runs:
+```bash
+sudo ./svc.sh status
+sudo ./svc.sh start
 
-| Symptom                                       | Likely cause                                                                 |
-| --------------------------------------------- | ---------------------------------------------------------------------------- |
-| `401 Unauthorized` from `dhi.io` during build | an old `.env` without the image variables; run `make setup`                  |
-| "Port ... is already in use"                  | another process on 8080, 8081 or 5432; free it or change the port in `.env`  |
-| `/api/ai/*` returns 502                       | you started with `make up`; use `make up-ai`                                 |
-| Blank page or 502 right after start           | services still starting; `make up` waits, plain `docker compose up` does not |
+journalctl -u <runner-service-name> -f
+```
 
-### Deliberately broken (teaching material)
+Check EC2 status, internet connectivity, runner registration, service status, and Docker permissions.
 
-- `ai_service_requests_total` increments before the response streams, so it
-  reports `200` forever and can never see a failure (chapter 12).
-- The `/api/projects` trace has a small unexplained gap (chapter 13).
-
-### Recent changes
-
-- **Local parity:** `docker compose` now runs the AI assistant (`--profile ai`)
-  behind an nginx gateway that mirrors the Envoy routes. `make up` waits for
-  health, refreshes `.env` and checks Docker and ports first.
-- **OpenTelemetry end to end:** browser tracing, explicit Go tracing, and
-  zero-code auto-instrumentation for Python, into Tempo, Loki and Prometheus.
-- **Pure GitOps delivery:** CI builds SHA-tagged images and commits the tags
-  back; Argo CD does the deploy. CI no longer touches the cluster.
-- **Gateway API:** Envoy Gateway replaces an ingress controller, with
-  cert-manager for TLS.
-- **Secretless AWS access:** EKS Pod Identity instead of IRSA or access keys.
-- **Self-hosted AI:** Ollama in-cluster (or in Compose) behind a Python
-  streaming service, so no API key is needed.
-- **Supply chain:** hardened base images, hashed Python lockfile, Gitleaks,
-  Trivy, govulncheck and Dependabot across every ecosystem.
+**Security:** Docker group membership provides root-level privileges. Restrict runner access to trusted workflows.
 
 ---
 
-## CI/CD — DevSecOps + GitOps
+## 7. GitHub Actions Secrets & Variables
 
-Pushing to the `mega-project` branch runs the pipeline in
-[`.github/workflows/devsecops.yml`](.github/workflows/devsecops.yml):
+Navigate to:
 
-1. **Gates** (parallel) — code quality, secret scanning, dependency checks,
-   Dockerfile lint + image scan, SonarQube (SAST), and tests.
-2. **Build & push** — once every gate passes, each service image is built and
-   pushed to Docker Hub tagged with the commit SHA.
-3. **GitOps bump** — the new SHA tags are written into `k8s/` and
-   `helm/devboard/values.yaml` and committed back. Argo CD (watching this
-   branch) then syncs the change to the cluster — **CI never touches the
-   cluster directly**.
+`Settings → Secrets and variables → Actions`
 
-See [`gitops/14-cicd.md`](gitops/14-cicd.md) for the full walk-through. The
-steps below configure the secrets the pipeline needs.
+### Repository Secrets
 
-### How to Install and Set Up SonarQube on EC2
+| Name | Purpose |
+|---|---|
+| `DOCKERHUB_TOKEN` | Docker Hub authentication |
+| `SONAR_TOKEN` | SonarQube authentication |
 
-To run your own self-hosted SonarQube server on your AWS EC2 instance:
+### Repository Variables
 
-1. **Start the SonarQube Container**:
-   Ensure Docker is installed on your EC2 instance, then run:
+| Name | Purpose |
+|---|---|
+| `DOCKERHUB_USERNAME` | Docker Hub username |
+| `SONAR_HOST_URL` | SonarQube server URL |
+| `EC2_HOST` | Deployed application host or URL |
 
-   ```bash
-   docker run -itd --name SonarQube-Server -p 9000:9000 sonarqube:community
-   ```
+Example:
 
-2. **Access the Web Interface**:
-   - Make sure port `9000` is open in your **AWS EC2 Security Group** inbound rules.
-   - Access `http://<YOUR_EC2_PUBLIC_IP>:9000` in your browser.
-   - Log in using default credentials: Username: `admin` / Password: `admin` (you will be prompted to change it)
+```text
+DOCKERHUB_USERNAME=ankittripathidocker
+EC2_HOST=<EC2_PUBLIC_IP>
+```
 
+Use the host format expected by your deployment workflow.
 
-### How to configure SonarQube Secrets
-To enable SonarQube scanning in your GitHub Actions pipeline:
+`GITHUB_TOKEN` is automatically provided by GitHub Actions and normally does not need to be added manually.
 
-1. **Get the Host URL**:
-   - If using a self-hosted instance, your `SONAR_HOST_URL` is the URL where SonarQube is hosted 
-     Example:- `http://your-sonarqube-ip:9000`.
-   - If using SonarCloud, use `https://sonarcloud.io`.
+---
 
-2. **Generate a SonarQube Token**:
-   - In SonarQube: Go to your **Profile (User Icon) > My Account > Security**.
-   - Under **Generate Tokens**, enter a token name, select the **User Token** type, and click **Generate**.
-   - Copy the generated token string.
+## 8. Environment Configuration
 
-3. **Add Secrets to GitHub**:
-   - Go to your GitHub Repository settings.
-   - Navigate to **Settings > Secrets and variables > Actions**.
-   - Under the **Variables** tab, Add New Repository Variable:
-     - `SONAR_HOST_URL`: Paste your SonarQube server URL.
-   - Under the **Secrets** tab, Add New Repository Secrets:
-     - `SONAR_TOKEN`: Paste the SonarQube token you copied.
+The `.env.example` file provides the environment variable template.
 
+```env
+# PostgreSQL
+POSTGRES_USER=devboard
+POSTGRES_PASSWORD=CHANGE_ME
+POSTGRES_DB=devboard
 
-### How to configure Docker Hub Credentials
-To allow the CI pipeline to build and push images to Docker Hub:
-1. Navigate to **Settings > Secrets and variables > Actions**.
-2. Under the **Variables** tab, add:
-   - `DOCKERHUB_USERNAME`: Your Docker Hub username.
-3. Under the **Secrets** tab, add:
-   - `DOCKERHUB_TOKEN`: A Personal Access Token (PAT) generated from Docker Hub.
+# Go Backend
+POSTGRES_URL=postgres://devboard:CHANGE_ME@postgres:5432/devboard?sslmode=disable
+
+# Docker Image
+IMAGE_TAG=latest
+```
+
+Create `.env` only if it doesn't already exist:
+
+```bash
+cp .env.example .env
+```
+
+Update `CHANGE_ME` with a strong, unique password. Ensure the password in `POSTGRES_URL` matches `POSTGRES_PASSWORD`.
+
+**Security Notes:**
+- Keep production credentials out of Git.
+- Add `.env` to `.gitignore`.
+- Keep `.env` on EC2 in the same directory as the Compose file.
+- Keep `.env.example` limited to placeholders or development values.
+- Use GitHub Secrets or AWS Secrets Manager for production credentials.
+
+---
+
+## 9. Deployment & Security Considerations
+
+### CI vs CD
+
+**Continuous Integration (CI):**
+- Code quality and application testing.
+- CodeQL and Gitleaks.
+- Dependency scanning.
+- Hadolint and Trivy.
+- SonarQube analysis.
+- Docker image build and publishing.
+
+**Continuous Deployment (CD):**
+- Pull Docker images.
+- Configure environment variables.
+- Deploy using Docker Compose.
+- Verify application availability.
+- Run OWASP ZAP against the deployed application.
+
+### Security Scanning Overview
+
+| Stage | Tool | Purpose |
+|---|---|---|
+| Code Quality | ESLint, gofmt, golangci-lint | Code quality |
+| Testing | Vitest, Go tests | Application testing |
+| Source Security | CodeQL | SAST |
+| Secrets | Gitleaks | Secret detection |
+| Dependencies | npm audit, govulncheck | Vulnerability scanning |
+| Dockerfiles | Hadolint | Dockerfile linting |
+| Images | Trivy | Image vulnerability scanning |
+| Code Analysis | SonarQube | Quality and SAST |
+| Runtime | OWASP ZAP | DAST |
+
+### Operational Notes
+
+1. SonarQube must be accessible before analysis.
+2. Docker Hub credentials must be configured before image publishing.
+3. The EC2 runner must be online and have Docker permissions.
+4. The application must be running before ZAP scanning.
+5. Update `EC2_HOST` and `SONAR_HOST_URL` if the EC2 public IP changes.
+6. Prefer commit-SHA image tags over relying only on `latest`.
+7. Add a timeout to application readiness checks.
+8. Keep production database credentials separate from `.env.example`.
+9. Review scanner reports, including findings from non-blocking scans.
+
+---
+
+## 10. Final Pipeline Architecture
+
+```text
+                 Developer
+                     |
+                     v
+                GitHub Push
+                     |
+                     v
+              GitHub Actions CI
+                     |
+        +------------+------------+
+        |            |            |
+        v            v            v
+   Code Quality  Gitleaks   Dependency Scan
+        |            |            |
+        +------------+------------+
+                     |
+        +------------+------------+
+        |            |            |
+        v            v            v
+      CodeQL     SonarQube     Hadolint
+                                  |
+                                  v
+                                Trivy
+                     |
+                     v
+              CI Security Gates
+                     |
+                     v
+             Docker Build & Push
+                     |
+                     v
+                 Docker Hub
+                     |
+                     v
+            Self-Hosted Runner
+                 (AWS EC2)
+                     |
+                     v
+              Docker Compose
+                     |
+         +-----------+-----------+
+         |           |           |
+         v           v           v
+      Frontend    Backend   PostgreSQL
+         |
+         v
+     Application
+         |
+         v
+      OWASP ZAP
+        DAST
+         |
+         v
+    Security Report
+```
+
+---
+
+## 11. EC2 Restart – Important Checklist
+
+**Important:** After stopping and starting an EC2 instance, its public IP may change unless an Elastic IP is attached.
+
+### Step 1 – Update GitHub Variables
+
+Navigate to:
+
+`GitHub Repository → Settings → Secrets and variables → Actions → Variables`
+
+Update:
+
+```text
+EC2_HOST=<NEW_EC2_PUBLIC_IP>
+SONAR_HOST_URL=http://<NEW_EC2_PUBLIC_IP>:9000
+```
+
+Use the format expected by your workflow.
+
+### Step 2 – Connect to EC2
+
+```bash
+ssh -i <your-key.pem> ubuntu@<NEW_EC2_PUBLIC_IP>
+```
+
+### Step 3 – Start the GitHub Actions Runner
+
+Go to the runner directory:
+
+```bash
+cd ~/actions-runner
+```
+
+If the runner is installed as a service:
+
+```bash
+sudo ./svc.sh status
+sudo ./svc.sh start
+```
+
+If you are running the runner interactively instead of as a service:
+
+```bash
+./run.sh
+```
+
+**Note:** Use either the service method or `./run.sh`, not both at the same time.
+
+### Step 4 – Check SonarQube
+
+```bash
+docker ps
+docker start SonarQube-Server
+```
+
+If it is already running, no action is needed.
+
+### Step 5 – Verify Application
+
+Go to your application directory:
+
+```bash
+cd ~/devops
+
+docker compose ps
+docker compose up -d
+```
+
+Check application logs if required:
+
+```bash
+docker compose logs -f
+```
+
+**Remember:**
+- Update `EC2_HOST` after the public IP changes.
+- Update `SONAR_HOST_URL` after the public IP changes.
+- Start the GitHub Actions runner.
+- Verify SonarQube and application containers.
+- Keep the existing `.env` file and PostgreSQL volume.
+
+**Recommendation:** Attach an Elastic IP to EC2 to avoid updating GitHub variables after every stop/start.
+
+---
+
+## Project Objective
+
+Build an automated DevSecOps CI/CD pipeline that integrates code quality, testing, security scanning, Docker image publishing, AWS EC2 deployment, and runtime security testing throughout the software delivery lifecycle.
