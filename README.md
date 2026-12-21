@@ -887,6 +887,26 @@ docker compose logs -f
 - Verify SonarQube and application containers.
 - Keep the existing `.env` file and PostgreSQL volume.
 
+### Important EC2 Reminder
+
+1. **EC2 IP Change:** After every EC2 stop/start, update these GitHub repository secrets:
+   - `EC2_HOST`
+   - `SONAR_HOST_URL`
+
+2. **Start GitHub Runner:** After starting EC2, go to the runner directory and execute:
+   ```bash
+   ./run.sh
+   ```
+
+3. **Check SonarQube Container:**
+   ```bash
+   docker ps -a
+   ```
+   - Running → Continue.
+   - Stopped → Start the container.
+   - Deleted → Recreate the SonarQube container. & update  `SONAR_TOKEN` in Project Secrets & variable
+
+
 **Recommendation:** Attach an Elastic IP to EC2 to avoid updating GitHub variables after every stop/start.
 
 ---
