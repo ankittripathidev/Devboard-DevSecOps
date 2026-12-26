@@ -20,7 +20,7 @@ jobs:
       # WAIT FOR APPLICATION
       - name: Wait for Application
         env:
-          TARGET_URL: ${{ vars.EC2_HOST }}
+          TARGET_URL: ${{ vars.EC2_HOST_URL }}
         run: |
           until curl -fsS "$TARGET_URL" -o /dev/null; do
             echo "Waiting for application..."
@@ -32,7 +32,7 @@ jobs:
         uses: zaproxy/action-baseline@v0.15.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          target: ${{ vars.EC2_HOST}}
+          target: ${{ vars.EC2_HOST_URL }}
           fail_action: false
           allow_issue_writing: false
           artifact_name: dast-scan-report

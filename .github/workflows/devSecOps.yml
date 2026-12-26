@@ -76,4 +76,4 @@ jobs:
     name: DAST - OWASP ZAP
     needs:
       - deploy
-    uses: ./.github/workflows/dast.yml
+    uses: ./.github/workflows/dast-scan.yml
