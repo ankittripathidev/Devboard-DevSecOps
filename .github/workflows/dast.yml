@@ -1,6 +1,6 @@
-# =================================================================================================================
-# Goal (8) ━━━ DAST (Dynamic Application Security Testing) – Identify OWASP Top 10 Issues in My Running Application
-# ==================================================================================================================
+# ==========================================================================================================
+# Goal (8) ━━━ DAST (Dynamic Application Security Testing) – OWASP Identify Top 10 Issues in My Running App
+# ==========================================================================================================
 
 name: DAST-OWASP-ZAP
 
@@ -35,4 +35,4 @@ jobs:
           target: ${{ vars.EC2_HOST}}
           fail_action: false
           allow_issue_writing: false
-          artifact_name: owasp-zap-dast-report
+          artifact_name: dast-scan-report

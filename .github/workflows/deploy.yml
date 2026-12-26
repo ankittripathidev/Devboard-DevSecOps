@@ -32,7 +32,7 @@ jobs:
       - name: Pull Docker Images
         run: docker compose pull
 
-      # DEPLOY APPLICATION 
+      # DEPLOY APPLICATION
       - name: Deploy with Docker Compose
         run: docker compose up -d
 
