@@ -1,54 +1,105 @@
+# 🚀 DAY 8 – SonarQube Setup and GitHub Actions Integration
+
 ## CI/CD — DevSecOps
-The repository contains GitHub Actions Workflows configured with SonarQube (SAST) and OWASP ZAP (DAST) Scanning.
 
-### How to Install and Set Up SonarQube on EC2
-To run your own self-hosted SonarQube server on your AWS EC2 instance:
+The repository contains GitHub Actions workflows integrated with **SonarQube (SAST)** and **OWASP ZAP (DAST)** scanning.
 
-- Your EC2 Instance Must have atleast 4Gb RAM
+## 1. Install and Set Up SonarQube on AWS EC2
 
-1. **Start the SonarQube Container**:
-   Ensure Docker is installed on your EC2 instance, then run:
+**Prerequisite:** EC2 instance must have at least **4 GB RAM**.
 
-   ```bash
-   docker run -d --name SonarQube-Server -p 9000:9000 sonarqube:community
-   ```
+### Step 1: Start SonarQube Container
 
-2. **Access the Web Interface**:
-   - Make sure port `9000` is open in your **AWS EC2 Security Group** inbound rules.
-   - Access `http://<YOUR_EC2_PUBLIC_IP>:9000` in your browser.
-   - Log in using default credentials: Username: `admin` / Password: `admin` (you will be prompted to change it)
-   - Create New Password: `SonarQube@12345`
+Ensure Docker is installed, then run:
 
-### How to configure SonarQube Secrets
-To enable SonarQube scanning in your GitHub Actions pipeline:
+```bash
+docker run -d \
+  --name SonarQube-Server \
+  -p 9000:9000 \
+  sonarqube:community
+```
 
-1. **Get the Host URL**:
-   - If using a self-hosted instance, your `SONAR_HOST_URL` is the URL where SonarQube is hosted (e.g., `http://your-sonarqube-ip:9000`).
-   - If using SonarCloud, use `https://sonarcloud.io`.
+### Step 2: Access SonarQube
 
-2. **Generate a SonarQube Token**:
-   - In SonarQube: Go to your **Profile (User Icon) > My Account > Security**.
-   - Under **Generate Tokens**, enter a token name, select the **User Token** type, and click **Generate**.
-   - Copy the generated token string.
+1. Allow port `9000` in your EC2 Security Group inbound rules.
+2. Open `http://<YOUR_EC2_PUBLIC_IP>:9000`.
+3. Login using default credentials:
+   - Username: `admin`
+   - Password: `admin`
+4. Change the default password when prompted.
 
-3. **Add Secrets to GitHub**:
-   - Go to your GitHub Repository settings.
-   - Navigate to **Settings > Secrets and variables > Actions**.
-   - Under **Secrets**, Add New Repository Secrets.
-     - `SONAR_TOKEN`: Paste the SonarQube token you copied.
+**New Password:** `SonarQube@12345`
 
-   - Under **Variables**, Add New Repository Variables.
-     - `SONAR_HOST_URL`: Paste your SonarQube server URL.
+## 2. Configure SonarQube Secrets and Variables
 
-4. **Create a file name sonar-project-properties at root folder/project**
-- Add Some of Your Project Information 
+### Step 1: Generate SonarQube Token
 
-5. **Create Sonar-scan.yml file**
-- Follow Documentation of SonarQube for GitHub Actions
+1. Open SonarQube.
+2. Navigate to **Profile → My Account → Security**.
+3. Under **Generate Tokens**, enter a token name.
+4. Select **User Token** and click **Generate**.
+5. Copy the generated token.
 
+### Step 2: Add GitHub Secrets and Variables
 
-# Notes to Remember:
-- When you stopped & start your EC2 Instance Again, You need to update the `SONAR_HOST_URL` Every time.
-- Example: `http://your-sonarqube-ip:9000`
+Navigate to **GitHub Repository → Settings → Secrets and variables → Actions**.
 
+**Repository Secrets:**
 
+| Name          | Value                     |
+| ------------- | ------------------------- |
+| `SONAR_TOKEN` | Generated SonarQube token |
+
+**Repository Variables:**
+
+| Name             | Value                         |
+| ---------------- | ----------------------------- |
+| `SONAR_HOST_URL` | `http://<EC2_PUBLIC_IP>:9000` |
+
+## 3. Create SonarQube Configuration File
+
+Create `sonar-project.properties` in your project root directory.
+
+**File: `sonar-project.properties`**
+
+```properties
+# Project Information
+sonar.projectKey=devboard
+sonar.projectName=DevBoard-DevSecOps
+sonar.projectVersion=1.0
+
+# Source Code
+sonar.sources=.
+
+# Exclude unnecessary files
+sonar.exclusions=**/node_modules/**,**/dist/**,**/build/**,**/.github/**
+```
+
+## 4. Create SonarQube GitHub Actions Workflow
+
+Create the workflow file:
+
+**File:** `.github/workflows/sonarqube-scan.yml`
+
+Configure the SonarQube scan using the official GitHub Action.
+
+- Checkout repository.
+- Authenticate using `SONAR_TOKEN`.
+- Connect using `SONAR_HOST_URL`.
+- Analyze source code using `sonar-project.properties`.
+
+## 5. Notes to Remember
+
+- EC2 public IP may change after stopping and starting the instance.
+- If the public IP changes, update `SONAR_HOST_URL` in GitHub Repository Variables.
+- Example: `http://<NEW_EC2_PUBLIC_IP>:9000`.
+- Use an **Elastic IP** to avoid updating the URL after every restart.
+
+## Official Documentation
+
+- [SonarQube Documentation](https://docs.sonarsource.com/sonarqube-server/)
+- [SonarQube GitHub Action](https://github.com/SonarSource/sonarqube-scan-action)
+
+## Architecture
+
+![SonarQube Setup](images/sonarQube.png)
