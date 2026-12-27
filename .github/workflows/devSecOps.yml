@@ -15,9 +15,9 @@ permissions:
   security-events: write
 
 jobs:
-  # =======================================
+  # ======================================
   # CI (Continuous Integration)
-  # =======================================
+  # ======================================
   # (1) CODE QUALITY TESTING
   code-quality-tests:
     name: Code Quality & Testing
